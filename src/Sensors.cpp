@@ -50,7 +50,7 @@ String TemperatureHumiditySensor::formatValues() {
   ret += buff;
   return ret;
 }
-
+#ifdef SENSORS_INCLUDE_OLD_SENSORS
 // ===========  DHT  ==================
 bool DHTSensor::init() {
   dht.setup(pin, DHTesp::AM2302);
@@ -76,7 +76,7 @@ bool DHTSensor::readValues() {
   }
   return status;
 }
-
+#endif
 // ===========  BME280  ==================
 
 bool BME280Sensor::init() {
@@ -184,54 +184,7 @@ bool SHTXSensor::readValues() {
   return true;
 }
 
-// ===========  SHT31  ==================
-
-bool SHT4XSensor::init() {
-  status = true;
-  sht4x.begin(Wire);
-  uint32_t serialNumber;
-  uint16_t err =sht4x.serialNumber(serialNumber);
-  if(err) {
-    error = name;
-    error += F(" init err: ");
-    error += err;
-    status = false;
-  } 
-  return status;
-}
-
-bool SHT4XSensor::readValues() {
-  status = false;
-  float t;
-  float h;
-  uint16_t err = sht4x.measureHighPrecision(t,h);
-  if(!err) {
-    if (!isnan(t)) {  // check if 'is not a number'
-      temp = t;
-    } else { 
-      error = name;
-      error += F(" temp error");
-      return false;
-    }
-    
-    if (!isnan(h)) {  // check if 'is not a number'
-      hum = h; 
-    } else { 
-      error = name;
-      error += F(" hum error");
-      return false;
-    }
-  } else {
-    error = name;
-    error += F(" read err: ");
-    error += err;
-    return false;
-  }
-  error = "";
-  status = true;
-  return true;
-}
-
+#ifdef SENSORS_INCLUDE_OLD_SENSORS
 
 #ifdef SENSORS_INCLUDE_ONEWIRE
 // ===========  DS18B20Sensor  ==================
@@ -258,6 +211,8 @@ bool DS18B20Sensor::readValues() {
 }
 
 #endif
+#endif
+
 // ===========  BMP280Sensor  ==================
 
 bool BMP280Sensor::init() {
@@ -307,7 +262,7 @@ String BMP280Sensor::formatValues() {
 // =================== AnalogSensor ===================
 
 AnalogSensor::AnalogSensor(const char *name, const String& fieldName, uint8_t pin, uint16_t capability, float max):
-  Sensor(name),fieldName(fieldName),pin(pin), maxValue(max),capability(capability),
+  Sensor(name),maxValue(max),fieldName(fieldName),pin(pin), capability(capability),
   averagingWindowSize(0),pAveragingWindow(nullptr),averagingWindowPointer(0),averageWindowWasTop(false) { 
 }
 AnalogSensor::~AnalogSensor() {
@@ -465,6 +420,7 @@ String SCD30Sensor::formatValues() {
   return ret;
 }
 
+#ifdef SENSORS_INCLUDE_OLD_SENSORS
 // ===========  CCS811  ==================
 
 bool CCS811Sensor::init() {
@@ -583,6 +539,7 @@ bool HTU21DSensor::readValues() {
   return true;
 }
 
+#endif
 // ===========  IlluminationSensor  ==================
 
 void IlluminationSensor::storeValues(Point &point) {
@@ -619,27 +576,28 @@ bool BH1750Sensor::readValues() {
 
 
 // ===========  SCD41Sensor  ==================
-
 #define MESSAGE_SIZE 256
+void SCD41Sensor::handleError(uint16_t err, const char *phase) {
+  char buff[MESSAGE_SIZE];
+  error = F("SCD41 ");
+  error += phase;
+  error = F(" err: ");
+  errorToString(err, buff, MESSAGE_SIZE);
+  error += buff;
+  status = false;
+}
+
 bool SCD41Sensor::init() {
   scd4x.begin(Wire);
   status = true;
    // stop potentially previously started measurement
   uint16_t err = scd4x.stopPeriodicMeasurement(); 
   if(err) {
-    char buff[MESSAGE_SIZE];
-    error = F("SCD41 init err: ");
-    errorToString(err, buff, MESSAGE_SIZE);
-    error += buff;
-    status = false;
+    handleError(err, "init");
   } else {
     err = scd4x.startPeriodicMeasurement();
     if (err) {
-      char buff[MESSAGE_SIZE];
-      error = F("SCD41 start err: ");
-      errorToString(err, buff, MESSAGE_SIZE);
-      error += buff;
-      status = false;
+      handleError(err, "start");
     }
   }
   return status;
@@ -649,10 +607,7 @@ bool SCD41Sensor::readValues() {
   uint16_t err = scd4x.readMeasurement(co2, temp, hum); 
   status = false;
   if (err) {
-      char buff[MESSAGE_SIZE];
-      error = F("SCD41 read err: ");
-      errorToString(err, buff, MESSAGE_SIZE);
-      error += buff;
+      handleError(err, "read");
       return false;
   }
   if(!co2) {
@@ -675,6 +630,34 @@ String SCD41Sensor::formatValues() {
   ret += " ";
   ret += TemperatureHumiditySensor::formatValues();
   return ret;
+}
+
+bool SCD41Sensor::selfTest() {
+  uint16_t state;
+  status = false;
+  uint16_t err = scd4x.performSelfTest(state);
+  if(err) {
+    handleError(err, "self test");
+    return false;
+  }
+  if(state) {
+    error = F("SCD41 self test failed: ");
+    error += state;
+    return false;
+  }
+  status = true;
+  return true;
+}
+
+bool SCD41Sensor::factoryReset() {
+  status = false;
+  uint16_t err = scd4x.performFactoryReset();
+  if(err) {
+    handleError(err, "factoryReset");
+    return false;
+  }
+  status = true;
+  return true;
 }
 
 // ===========  SEN54Sensor  ==================
@@ -781,6 +764,10 @@ bool SGP41Sensor::readValues(float temp, float hum) {
     hum *= 65535;
     hum /=100;
     err = _sgp41.measureRawSignals(hum, temp, vocRaw, noxRaw);
+    if(!err) {
+      vocIndex = _vocAlgorithm.process(vocRaw);
+      noxIndex = _noxAlgorithm.process(noxRaw);
+    }
   }
   status = true;
   if(err) {

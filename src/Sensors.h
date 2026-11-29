@@ -1,29 +1,33 @@
 #ifndef SENSORS_H
 #define SENSORS_H
 
+//#define SENSORS_INCLUDE_OLD_SENSORS
+
 #ifndef ESP32
 #define SENSORS_INCLUDE_ONEWIRE
 #endif
 
 #include <Arduino.h>
 #include <InfluxDbClient.h>
+#ifdef SENSORS_INCLUDE_OLD_SENSORS
 #include <DHTesp.h>
-#include <Adafruit_BME280.h>
 #ifdef SENSORS_INCLUDE_ONEWIRE
 #include <OneWire.h>
 #include <DallasTemperature.h>
 #endif
+#include <ccs811.h>
+#include <Adafruit_Si7021.h>
+#include <Adafruit_HTU21DF.h>
+#endif
+#include <Adafruit_BME280.h>
 #include <Adafruit_BMP280.h>
 #include <Adafruit_SGP40.h>
 #include <SparkFun_SCD30_Arduino_Library.h>
-#include <ccs811.h>
 #include <BH1750.h>
-#include <Adafruit_Si7021.h>
-#include <Adafruit_HTU21DF.h>
 #include <SensirionI2CScd4x.h>
 #include <SensirionI2CSen5x.h>
 #include <SensirionI2CSgp41.h>
-#include <SensirionI2CSht4x.h>
+#include <SensirionGasIndexAlgorithm.h>
 #include <SHTSensor.h>
 
 extern const char *Temp;
@@ -41,7 +45,9 @@ enum SensorCapability {
   CapVoc = 1<<4,
   CapSoilMoisture = 1<<5,
   CapLightIntensity = 1<<6,
-  CapDustPPM = 1<<7
+  CapDustPPM = 1<<7,
+  CapSelfTest = 1<<8,
+  CapFactoryReset = 1<<9,
 };
 
 class Sensor {
@@ -158,6 +164,7 @@ class CO2Sensor {
    String formatValues();  
 };
 
+#ifdef SENSORS_INCLUDE_OLD_SENSORS
 class DHTSensor : public TemperatureHumiditySensor {
   protected:
     DHTesp dht;
@@ -167,6 +174,8 @@ class DHTSensor : public TemperatureHumiditySensor {
     virtual bool init() override;
     virtual bool readValues() override;
 };
+
+#endif
 
 class BME280Sensor : public TemperatureHumiditySensor, public PressureSensor {
   protected:
@@ -196,6 +205,7 @@ class SHT31Sensor : public SHTXSensor {
     SHT31Sensor():SHTXSensor("SHT31", SHTSensor::SHT3X) {}
 };
 
+#ifdef SENSORS_INCLUDE_OLD_SENSORS
 #ifdef SENSORS_INCLUDE_ONEWIRE
 class DS18B20Sensor : public TemperatureSensor {
   protected:
@@ -206,6 +216,7 @@ class DS18B20Sensor : public TemperatureSensor {
     virtual bool init() override;
     virtual bool readValues() override;
 };
+#endif
 #endif
 
 class BMP280Sensor : public TemperatureSensor, public PressureSensor {
@@ -227,15 +238,10 @@ class SHTC3Sensor : public SHTXSensor {
     SHTC3Sensor():SHTXSensor("SHTC3", SHTSensor::SHTC3) {}
 };
 
-class SHT4XSensor : public TemperatureHumiditySensor {
-  protected:
-   SensirionI2CSht4x sht4x;
+class SHT4XSensor : public SHTXSensor {
   public:
-    SHT4XSensor():TemperatureHumiditySensor("SHT4X") {}
-    virtual bool init() override;
-    virtual bool readValues() override;
+    SHT4XSensor():SHTXSensor("SHT4X", SHTSensor::SHT4X) {}
 };
-
 
 class SGP40Sensor : public VOCSensor {
   protected:
@@ -262,6 +268,7 @@ class SCD30Sensor : public TemperatureHumiditySensor, public CO2Sensor {
     virtual String formatValues() override;    
 };
 
+#ifdef SENSORS_INCLUDE_OLD_SENSORS
 class CCS811Sensor : public VOCSensor, public CO2Sensor {
   protected:
     CCS811 ccs811;
@@ -295,6 +302,9 @@ class HTU21DSensor: public TemperatureHumiditySensor {
     virtual bool readValues() override;
 };
 
+
+#endif
+
 class BH1750Sensor : public IlluminationSensor {
   public:
     BH1750 lightMeter;
@@ -304,7 +314,18 @@ class BH1750Sensor : public IlluminationSensor {
     virtual bool readValues() override;
 };
 
-class SCD41Sensor : public TemperatureHumiditySensor, public CO2Sensor {
+class SensorWithSelfTest {
+  public:
+    virtual bool selfTest() = 0;
+};
+
+class SensorWithFactoryReset {
+  public:
+    virtual bool factoryReset() = 0;
+};
+
+
+class SCD41Sensor : public TemperatureHumiditySensor, public CO2Sensor, public SensorWithSelfTest, public SensorWithFactoryReset {
   protected:
     SensirionI2CScd4x scd4x;
   public:
@@ -312,9 +333,12 @@ class SCD41Sensor : public TemperatureHumiditySensor, public CO2Sensor {
     virtual bool init() override;
     virtual bool readValues() override;
     virtual void storeValues(Point &point) override;
-    virtual uint16_t getCapabilities() override { return TemperatureHumiditySensor::getCapabilities()|CO2Sensor::getCapabilities(); }
+    virtual uint16_t getCapabilities() override { return TemperatureHumiditySensor::getCapabilities()|CO2Sensor::getCapabilities()|SensorCapability::CapSelfTest|SensorCapability::CapFactoryReset; }
+    virtual bool selfTest() override;
+    virtual bool factoryReset() override;
   protected:
     virtual String formatValues() override;
+    void handleError(uint16_t err, const char *phase);
 };
 
 class SEN54Sensor : public TemperatureHumiditySensor {
@@ -341,11 +365,18 @@ class SGP41Sensor : public VOCSensor {
     SensirionI2CSgp41 _sgp41;
     uint16_t _conditioning_s = 10;
     uint32_t _timer = 0;
+    // raw signals -> VOC/NOx index (1..500); they learn the baseline over
+    // hours, so they live as long as the sensor object, not per init()
+    SensirionGasIndexAlgorithm _vocAlgorithm;
+    SensirionGasIndexAlgorithm _noxAlgorithm;
   public:
     uint16_t noxRaw = 0;
     uint16_t noxIndex = 0;
   public:
-    SGP41Sensor():VOCSensor("SGP41") { }
+    // samplingInterval: seconds between readValues() calls
+    explicit SGP41Sensor(float samplingInterval = 1.0f):VOCSensor("SGP41"),
+      _vocAlgorithm(SensirionGasIndexAlgorithm::ALGORITHM_TYPE_VOC, samplingInterval),
+      _noxAlgorithm(SensirionGasIndexAlgorithm::ALGORITHM_TYPE_NOX, samplingInterval) { }
     virtual bool init() override;
     virtual void storeValues(Point &point) override;
     bool readValues() { return false; }
