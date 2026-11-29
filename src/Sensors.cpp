@@ -581,7 +581,7 @@ void SCD41Sensor::handleError(uint16_t err, const char *phase) {
   char buff[MESSAGE_SIZE];
   error = F("SCD41 ");
   error += phase;
-  error = F(" err: ");
+  error += F(" err: ");
   errorToString(err, buff, MESSAGE_SIZE);
   error += buff;
   status = false;
